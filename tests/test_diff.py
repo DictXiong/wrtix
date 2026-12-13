@@ -185,6 +185,49 @@ class DiffAgentTests(unittest.TestCase):
         self.assertIn("no differences", stderr)
         self.assertNotIn("stage", calls)
 
+    def test_local_sibling_survives_managed_secret_rotation_rollback_and_removal(self):
+        local = self.target.put("etc/config/example_local", b"config item first\n")
+        managed = self.target.root / "etc/config/example"
+        node = {"uci": {"example": {"defaults": {"type": "item", "options": {
+            "key": {"sops": {"file": "/synthetic/secrets.yaml", "key": "access"}}
+        }}}}}
+        deploy = ["deploy", "--device", "fixture", "--diff"]
+        first = self.target.root / "first.json"
+        trial = self.target.root / "trial.json"
+        last = self.target.root / "last.json"
+
+        with patch.object(compiler.SecretResolver, "_document", return_value={"access": "first-private"}):
+            result, text, _ = self.controller([*deploy, "--receipt", str(first), "--auto-confirm"], node)
+            self.assertEqual(result["state"], "confirmed")
+            self.assertEqual(managed.stat().st_mode & 0o777, 0o600)
+            self.assertIn(b"first-private", managed.read_bytes())
+            self.assertEqual(local.read_bytes(), b"config item first\n")
+            local.write_bytes(b"config item second\n option key 'device-private'\n")
+            noop, _, calls = self.controller([*deploy, "--auto-confirm"], node)
+            self.assertEqual(noop["state"], "noop")
+            self.assertNotIn("stage", calls)
+
+        with patch.object(compiler.SecretResolver, "_document", return_value={"access": "second-private"}):
+            result, diff, _ = self.controller([*deploy, "--receipt", str(trial)], node)
+            self.assertEqual(result["state"], "applied")
+            self.assertIn(b"second-private", managed.read_bytes())
+            self.assertIn(b"device-private", local.read_bytes())
+        # A local edit during the pending transaction is outside the backup as well.
+        latest = b"config item third\n option key 'device-private'\n"
+        local.write_bytes(latest)
+        _, rollback, _ = self.controller(["rollback", "--receipt", str(trial), "--diff"], no_manifest=True)
+        self.target.restored()
+        self.assertIn(b"first-private", managed.read_bytes())
+        self.assertEqual(local.read_bytes(), latest)
+        result, removal, _ = self.controller([*deploy, "--receipt", str(last), "--auto-confirm"], {})
+        self.assertEqual(result["state"], "confirmed")
+        self.assertFalse(managed.exists())
+        self.assertEqual(local.read_bytes(), latest)
+        self.assertEqual(local.stat().st_mode & 0o777, 0o600)
+        emitted = text + diff + rollback + removal + "".join(p.read_text() for p in (first, trial, last))
+        for marker in ("example_local", "first-private", "second-private", "device-private"):
+            self.assertNotIn(marker, emitted)
+
     def test_confirmation_from_receipt_needs_no_flake_and_keeps_deadline(self):
         receipt = str(self.target.root / "test-receipt.json")
         node = {"files": {"/etc/example": {"text": "candidate\n"}}}

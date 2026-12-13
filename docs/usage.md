@@ -41,6 +41,21 @@ sections and hardware settings, or have a user profile generate them. The
 [AP template](../templates/ap/ap.nix) illustrates a complete small network and
 wireless configuration using ordinary resources, without a custom validator.
 
+### Device-local settings
+
+For services that support local overrides, declare only the preset package
+(e.g. `example`) and let the service or its UI own a separate package
+(e.g. `example_local`). The service defines how the two are combined. A
+switch, rollback or removal affects only the paths owned by wrtix. Editing a
+section in a managed file still creates drift. Keep device-local paths out of
+both UCI and file declarations from the start. Removing a previously managed
+declaration normally deletes its file.
+
+When importing presets, repeat `--uci` for the packages you intend to own.
+This restricts the configuration files archived on the router. Omitting
+`--uci` captures all packages, including any local credentials. Use
+`--secret-option` and `--sops-age` for private fields in selected packages.
+
 ## Build and deploy
 
 ### Concise UCI declarations

@@ -57,6 +57,30 @@ class ImportTests(unittest.TestCase):
         with self.assertRaises(openwrt.DeployError):
             intake.project_configuration(parsed, enabled, args)
 
+    def test_selective_capture_leaves_local_credentials_on_device(self):
+        for name in ("", ".", "../demo", "demo other", "demo/child", "a;exit 1"):
+            with self.subTest(name=name), self.assertRaises(openwrt.DeployError):
+                intake.capture_script([name])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for parent in ("config", "init.d", "rc.d"):
+                (root / parent).mkdir()
+            for name in ("demo", "other", "demo_local"):
+                (root / "config" / name).write_text(f"config entry named\n option label '{name}'\n")
+            (root / "init.d/demo").touch()
+            (root / "rc.d/S50demo").touch()
+            for selected in ([], ["demo", "other", "demo"]):
+                script = intake.capture_script(selected)
+                preamble = 'uci() { test "$1" = changes; }\ntar() { shift 2; command tar "$@"; }\n'
+                data = subprocess.check_output(["sh", "-c", preamble + script], cwd=root)
+                # Inspect the actual archive without any controller-side selection.
+                packages, enabled = intake.read_snapshot(data, [])
+                expected = set(selected) if selected else {"demo", "other", "demo_local"}
+                self.assertEqual(set(packages), expected)
+                self.assertEqual(enabled, {"demo"})
+                if selected:
+                    self.assertNotIn(b"demo_local", data)
+
     def test_unsafe_archives_and_unrepresentable_uci_fail(self):
         for files in ({"../secret": b""}, {"config/demo": b"option orphan 'x'"},
                       {"config/demo": b"config example\n option x 'multi\nline'"}):

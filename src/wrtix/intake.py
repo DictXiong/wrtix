@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tarfile
@@ -128,6 +129,21 @@ def project_configuration(packages, enabled, args):
     return module, flake, {"uci": encrypted} if encrypted else {}
 
 
+def capture_script(selected):
+    # Filter at the source. A sibling UCI package may contain credentials
+    # owned by a local UI that should never enter a selective capture.
+    if any(not NAME.fullmatch(name) for name in selected):
+        raise DeployError("invalid UCI package selector")
+    paths = ["config/" + name for name in dict.fromkeys(selected)] or ["config"]
+    return f"""set -eu
+pending=$(uci changes)
+test -z "$pending" || exit 43
+tar -C /etc -cf - {shlex.join(paths)} init.d rc.d
+pending=$(uci changes)
+test -z "$pending" || exit 43
+"""
+
+
 def run(args, progress):
     if not SECTION.fullmatch(args.device) or len(args.device) > 64:
         raise DeployError("import requires a valid device name")
@@ -137,15 +153,10 @@ def run(args, progress):
     if not destination.parent.is_dir():
         raise DeployError("import output parent directory does not exist")
     compiled = {"target_host": args.target_host, "ssh_port": args.port or 22}
+    script = capture_script(args.uci or [])
     with Transport(args, {}, compiled, args.device) as transport:
         with progress.stage("Reading committed UCI configuration"):
-            data = transport._run_stage("configuration capture", """set -eu
-pending=$(uci changes)
-test -z "$pending" || exit 43
-tar -C /etc -cf - config init.d rc.d
-pending=$(uci changes)
-test -z "$pending" || exit 43
-""")
+            data = transport._run_stage("configuration capture", script)
     packages, enabled = read_snapshot(data, args.uci or [])
     module, flake, private = project_configuration(packages, enabled, args)
     if private:
